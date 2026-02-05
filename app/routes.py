@@ -2,6 +2,40 @@
 from flask import render_template, request, redirect, url_for, flash
 from app import app, db, cipher_suite
 from app.models import Password
+import re
+
+
+def validate_password(password):
+    """
+    校验密码强度：
+    - 长度不得低于8位
+    - 必须至少包含数字、小写字母、大写字母这三种里的至少两种
+    """
+    if len(password) < 8:
+        return False, "Password must be at least 8 characters long"
+
+    has_digit = bool(re.search(r'\d', password))
+    has_lowercase = bool(re.search(r'[a-z]', password))
+    has_uppercase = bool(re.search(r'[A-Z]', password))
+
+    char_types = sum([has_digit, has_lowercase, has_uppercase])
+
+    if char_types < 2:
+        return False, "Password must contain at least two of the following: numbers, lowercase letters, uppercase letters"
+
+    return True, "Password is valid"
+
+
+def verify_original_password(password_entry, input_password):
+    """
+    验证用户输入的原密码是否正确
+    """
+    try:
+        decrypted_password = cipher_suite.decrypt(password_entry.encrypted_password.encode()).decode()
+        return decrypted_password == input_password
+    except Exception:
+        return False
+
 
 # `@app.route('/')` is a decorator in Flask that associates the following function with the specified
 # URL route. In this case, it associates the `index()` function with the root URL ("/"). So when a
@@ -13,6 +47,7 @@ def index():
     passwords = Password.query.all()
     return render_template('index.html', passwords=passwords)
 
+
 @app.route('/add_password', methods=['GET', 'POST'])
 def add_password():
 
@@ -21,6 +56,18 @@ def add_password():
         name = request.form['name']
         username = request.form['username']
         password = request.form['password']
+
+        # 检查是否已存在相同的 service name
+        existing_password = Password.query.filter_by(name=name).first()
+        if existing_password:
+            flash('Duplicated service name', 'danger')
+            return render_template('add_password.html')
+
+        # 校验密码强度
+        is_valid, message = validate_password(password)
+        if not is_valid:
+            flash(message, 'danger')
+            return render_template('add_password.html')
 
         # The line `encrypted_password = cipher_suite.encrypt(password.encode()).decode()` is encrypting the
         # password using a cipher suite.
@@ -57,65 +104,133 @@ def view_password(id):
 def edit_password(id):
 # The code `password = Password.query.get(id)` is retrieving a password from the database based on the
 # provided `id` parameter.
-    password = Password.query.get(id)
-    if password:
+    password_entry = Password.query.get(id)
+    if password_entry:
         # This code block is handling the editing of a password in the database.
         if request.method == 'POST':
+            # 检查是否有原密码验证字段
+            original_password_input = request.form.get('original_password')
+            if not original_password_input:
+                flash('Please enter your original password for verification', 'danger')
+                return render_template('edit_password.html', password=password_entry, show_verify=True)
+
+            # 验证原密码
+            if not verify_original_password(password_entry, original_password_input):
+                flash('Incorrect password', 'danger')
+                return render_template('edit_password.html', password=password_entry, show_verify=True)
+
             name = request.form['name']
             username = request.form['username']
             new_password = request.form['password']
+
+            # 检查新密码是否与旧密码相同
+            decrypted_original = cipher_suite.decrypt(password_entry.encrypted_password.encode()).decode()
+            if new_password == decrypted_original:
+                flash('New password cannot be the same as the old password', 'danger')
+                return render_template('edit_password.html', password=password_entry, show_verify=True, clear_password=True)
+
+            # 校验新密码强度
+            is_valid, message = validate_password(new_password)
+            if not is_valid:
+                flash(message, 'danger')
+                return render_template('edit_password.html', password=password_entry, show_verify=True)
+
             encrypted_password = cipher_suite.encrypt(new_password.encode()).decode()
-            password.name = name
-            password.username = username
-            password.encrypted_password = encrypted_password
+            password_entry.name = name
+            password_entry.username = username
+            password_entry.encrypted_password = encrypted_password
 
             db.session.commit()
             flash('Password edited successfully!', 'success')
             return redirect(url_for('index'))
-        return render_template('edit_password.html', password=password)
+        return render_template('edit_password.html', password=password_entry)
     else:
         flash('Password not found', 'danger')
         return redirect(url_for('index'))
+
 
 @app.route('/edit_password_name/<int:id>', methods=['GET', 'POST'])
 def edit_password_name(id):
     # This code block is handling the editing of the name of a password in the database.
-    password = Password.query.get(id)
-    if password:
+    password_entry = Password.query.get(id)
+    if password_entry:
         if request.method == 'POST':
+            # 检查是否有原密码验证字段
+            original_password_input = request.form.get('original_password')
+            if not original_password_input:
+                flash('Please enter your original password for verification', 'danger')
+                return render_template('edit_password_name.html', password=password_entry, show_verify=True)
+
+            # 验证原密码
+            if not verify_original_password(password_entry, original_password_input):
+                flash('Incorrect password', 'danger')
+                return render_template('edit_password_name.html', password=password_entry, show_verify=True)
+
             name = request.form['name']
-            password.name = name
+
+            # 检查是否已存在相同的 service name
+            existing_password = Password.query.filter_by(name=name).first()
+            if existing_password and existing_password.id != password_entry.id:
+                flash('Duplicated service name', 'danger')
+                return render_template('edit_password_name.html', password=password_entry, show_verify=True)
+
+            password_entry.name = name
             db.session.commit()
             flash('Password name edited successfully!', 'success')
             return redirect(url_for('index'))
-        return render_template('edit_password_name.html', password=password)
+        return render_template('edit_password_name.html', password=password_entry)
     else:
         flash('Password not found', 'danger')
         return redirect(url_for('index'))
 
+
 @app.route('/edit_password_username/<int:id>', methods=['GET', 'POST'])
 def edit_password_username(id):
     # This code block is handling the editing of the username of a password in the database.
-    password = Password.query.get(id)
-    if password:
+    password_entry = Password.query.get(id)
+    if password_entry:
         if request.method == 'POST':
+            # 检查是否有原密码验证字段
+            original_password_input = request.form.get('original_password')
+            if not original_password_input:
+                flash('Please enter your original password for verification', 'danger')
+                return render_template('edit_password_username.html', password=password_entry, show_verify=True)
+
+            # 验证原密码
+            if not verify_original_password(password_entry, original_password_input):
+                flash('Incorrect password', 'danger')
+                return render_template('edit_password_username.html', password=password_entry, show_verify=True)
+
             username = request.form['username']
-            password.username = username
+            password_entry.username = username
             db.session.commit()
             flash('Username edited successfully!', 'success')
             return redirect(url_for('index'))
-        return render_template('edit_password_username.html', password=password)
+        return render_template('edit_password_username.html', password=password_entry)
     else:
         flash('Password not found', 'danger')
-        return redirect(url_for('index'))    
+        return redirect(url_for('index'))
+
 
 @app.route('/delete_password/<int:id>', methods=['POST'])
 def delete_password(id):
     # This code block is handling the deletion of a password from the database.
-    password = Password.query.get(id)
-    if password:
-        if request.form['confirm'] == 'yes':
-            db.session.delete(password)
+    password_entry = Password.query.get(id)
+    if password_entry:
+        # 获取用户输入的原密码
+        original_password_input = request.form.get('original_password')
+
+        # 验证原密码
+        if not original_password_input:
+            flash('Please enter your original password for verification', 'danger')
+            return redirect(url_for('index'))
+
+        if not verify_original_password(password_entry, original_password_input):
+            flash('Incorrect password', 'danger')
+            return redirect(url_for('index'))
+
+        if request.form.get('confirm') == 'yes':
+            db.session.delete(password_entry)
             db.session.commit()
             flash('Password deleted successfully!', 'success')
         else:
@@ -123,3 +238,24 @@ def delete_password(id):
     else:
         flash('Password not found', 'danger')
     return redirect(url_for('index'))
+
+
+@app.route('/verify_password/<int:id>', methods=['POST'])
+def verify_password(id):
+    """
+    AJAX endpoint to verify original password before edit/delete operations
+    """
+    password_entry = Password.query.get(id)
+    if not password_entry:
+        return {'success': False, 'message': 'Password not found'}
+
+    data = request.get_json()
+    input_password = data.get('original_password')
+
+    if not input_password:
+        return {'success': False, 'message': 'Please enter your original password'}
+
+    if verify_original_password(password_entry, input_password):
+        return {'success': True, 'message': 'Password verified'}
+    else:
+        return {'success': False, 'message': 'Incorrect password'}
